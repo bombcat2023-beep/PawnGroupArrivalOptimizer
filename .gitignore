@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+*.cache
+PGAO_log.txt
+PGAO_slow_pawns.log
+
+*.dll
