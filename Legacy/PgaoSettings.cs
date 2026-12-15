@@ -50,6 +50,11 @@ namespace PawnGroupArrivalOptimizer
         public int materialSpoolCount = 5;
         public string bannedMaterialMods = "RimPlas";
         public bool guaranteeKindApparel = true;    // re-dress a pawn with the full list if the limit cost it required/any clothing
+        public int materialsPerCategory = 1;        // materials kept per material TYPE (cloth, leather, metal, ...)
+        public int extraMaterials = 0;              // optional extra random materials on top
+        public string kindTuning = "";              // legacy free text (0.8.5); converted to kindTuneRows on first launch
+        public List<KindTuneRow> kindTuneRows = new List<KindTuneRow>();              // one line per pawn kind, applied in memory at startup (see PgaoKindTuner)
+        public string kindLabBroadTag = "IndustrialMilitaryAdvanced";
         public bool limitMaterials = true;          // restrict non-player pawns' apparel materials to a small per-faction spool
 
         public float dutyPercent = 4f;             // max share of REAL time spent pre-generating while playing
@@ -95,6 +100,13 @@ namespace PawnGroupArrivalOptimizer
             Scribe_Values.Look(ref materialSpoolCount, "materialSpoolCount", 5);
             Scribe_Values.Look(ref bannedMaterialMods, "bannedMaterialMods", "RimPlas");
             Scribe_Values.Look(ref limitMaterials, "limitMaterials", true);
+            Scribe_Values.Look(ref materialsPerCategory, "materialsPerCategory", 1);
+            Scribe_Values.Look(ref extraMaterials, "extraMaterials", 0);
+            Scribe_Values.Look(ref kindTuning, "kindTuning", "");
+            Scribe_Collections.Look(ref kindTuneRows, "kindTuneRows", LookMode.Deep);
+            if (Scribe.mode == LoadSaveMode.PostLoadInit && kindTuneRows == null)
+                kindTuneRows = new List<KindTuneRow>();
+            Scribe_Values.Look(ref kindLabBroadTag, "kindLabBroadTag", "IndustrialMilitaryAdvanced");
             Scribe_Values.Look(ref guaranteeKindApparel, "guaranteeKindApparel", true);
             if (Scribe.mode == LoadSaveMode.PostLoadInit && gearItemStats == null)
                 gearItemStats = new List<GearItemStat>();
@@ -171,6 +183,90 @@ namespace PawnGroupArrivalOptimizer
         //  GEAR LAB (apparel selection cost)
         // ---------------------------------------------------------------------------
         private readonly HashSet<string> expandedMods = new HashSet<string>();
+
+        private void DoKindTuning(Listing_Standard l)
+        {
+            l.GapLine(12f);
+            l.Label("PAWN KIND TUNING - make slow pawn types spawn faster");
+            l.Label("Some pawn types are slow because the clothing they are allowed to wear is very limited. Each row below changes ONE pawn type "
+                + "every time the game starts: it can accept more clothing tags, or get a smaller clothing budget. Nothing on disk is edited.");
+            if (kindTuneRows == null) kindTuneRows = new List<KindTuneRow>();
+
+            // column headings
+            Rect head = l.GetRect(22f);
+            float gap = 4f;
+            float wOn = 28f, wOk = 24f, wMode = 74f, wMoney = 56f, wDel = 28f;
+            float wKind = Mathf.Max(150f, head.width * 0.22f);
+            float wTags = Mathf.Max(120f, head.width - (wOn + wKind + wOk + wMode + wMoney + wDel + gap * 6f));
+            float hx = head.x;
+            Widgets.Label(new Rect(hx, head.y, wOn, 22f), "On"); hx += wOn + gap;
+            Widgets.Label(new Rect(hx, head.y, wKind, 22f), "Pawn type"); hx += wKind + gap + wOk + gap;
+            Widgets.Label(new Rect(hx, head.y, wTags, 22f), "Clothing tags (comma separated)"); hx += wTags + gap;
+            Widgets.Label(new Rect(hx, head.y, wMode, 22f), "Tags mode"); hx += wMode + gap;
+            Widgets.Label(new Rect(hx, head.y, wMoney, 22f), "Budget x");
+            TooltipHandler.TipRegion(head,
+                "Pawn type: the exact name of the pawn type (its defName), e.g. RH2_141_Elite. It turns green when the game knows it.\n\n"
+                + "Clothing tags: labels on clothing items. A pawn type only wears clothes that carry one of its tags.\n\n"
+                + "Tags mode: 'add' = also accept these tags on top of the pawn type's own. 'only' = accept just these tags.\n\n"
+                + "Budget x: multiplies how much clothing value the pawn type gets. 1 = unchanged, 0.5 = half.");
+
+            int removeAt = -1;
+            for (int i = 0; i < kindTuneRows.Count; i++)
+            {
+                KindTuneRow r = kindTuneRows[i];
+                if (r == null) { removeAt = i; continue; }
+                Rect row = l.GetRect(30f);
+                float x = row.x;
+                Widgets.Checkbox(new Vector2(x, row.y + 3f), ref r.enabled, 24f); x += wOn + gap;
+                r.kind = Widgets.TextField(new Rect(x, row.y, wKind, 28f), r.kind ?? ""); x += wKind + gap;
+
+                bool known = !string.IsNullOrEmpty(r.kind) && DefDatabase<PawnKindDef>.GetNamedSilentFail(r.kind.Trim()) != null;
+                GUI.color = known ? Color.green : (string.IsNullOrEmpty(r.kind) ? Color.gray : Color.red);
+                Widgets.Label(new Rect(x, row.y + 3f, wOk, 24f), known ? "ok" : "?");
+                GUI.color = Color.white;
+                TooltipHandler.TipRegion(new Rect(x, row.y, wOk, 28f), known ? "The game knows this pawn type." : "No pawn type with this exact name was found.");
+                x += wOk + gap;
+
+                r.tags = Widgets.TextField(new Rect(x, row.y, wTags, 28f), r.tags ?? ""); x += wTags + gap;
+                if (Widgets.ButtonText(new Rect(x, row.y, wMode, 28f), r.addTags ? "add" : "only")) r.addTags = !r.addTags;
+                x += wMode + gap;
+                Widgets.TextFieldNumeric<float>(new Rect(x, row.y, wMoney, 28f), ref r.moneyScale, ref r.moneyBuffer, 0f, 5f); x += wMoney + gap;
+                if (Widgets.ButtonText(new Rect(x, row.y, wDel, 28f), "X")) removeAt = i;
+            }
+            if (removeAt >= 0) kindTuneRows.RemoveAt(removeAt);
+
+            if (l.ButtonText("+ Add a pawn type")) kindTuneRows.Add(new KindTuneRow());
+            if (l.ButtonText("Apply now (rows are also applied automatically every time the game starts)")) PgaoKindTuner.Apply();
+            if (!string.IsNullOrEmpty(PgaoKindTuner.LastReport)) l.Label(PgaoKindTuner.LastReport);
+
+            if (PgaoKindTuner.Suggestions.Count > 0)
+            {
+                l.Label("SUGGESTED TUNING (from the Kind Lab). Nothing happens until you press Add:");
+                for (int i = 0; i < PgaoKindTuner.Suggestions.Count; i++)
+                {
+                    KindTuneRow sug = PgaoKindTuner.Suggestions[i];
+                    Rect srow = l.GetRect(28f);
+                    Widgets.Label(new Rect(srow.x, srow.y + 2f, srow.width - 90f, 26f), PgaoKindTuner.Describe(sug));
+                    if (Widgets.ButtonText(new Rect(srow.xMax - 84f, srow.y, 84f, 26f), "Add"))
+                    {
+                        KindTuneRow copy = new KindTuneRow();
+                        copy.kind = sug.kind; copy.tags = sug.tags; copy.addTags = sug.addTags; copy.moneyScale = sug.moneyScale; copy.headgear = sug.headgear;
+                        kindTuneRows.Add(copy);
+                        PgaoKindTuner.Suggestions.RemoveAt(i);
+                        PgaoKindTuner.Apply();
+                        PGAOMod.MarkSlowKindProfilesDirty();
+                        break;
+                    }
+                }
+            }
+
+            l.Gap(6f);
+            l.Label("Broad clothing tag used by the Kind Lab test:");
+            kindLabBroadTag = l.TextEntry(kindLabBroadTag ?? "IndustrialMilitaryAdvanced");
+            l.Label("What is this? Every piece of clothing carries labels called tags (for example 'IndustrialMilitaryAdvanced' marks modern army gear). "
+                + "A pawn type only wears clothing that shares one of its tags. Some mods give a pawn type one very specific tag, so only a few items qualify and the game wastes time "
+                + "searching. The Kind Lab tries adding this wider tag to see whether that makes the pawn type faster. Leave the default unless you know a better tag.");
+        }
 
         private static float Correlation(List<float> x, List<float> y)
         {
@@ -404,6 +500,8 @@ namespace PawnGroupArrivalOptimizer
                 if (l.ButtonText("Run KIND LAB: test whether a pawn kind's own gear budget / required gear / headgear drives the cost (1-2 min stutter)")) PgaoGearLab.Start(pool, false, false, true);
             }
 
+            DoKindTuning(l);
+
             DoKindTable(l, pool);
 
             DoItemizedView(l);
@@ -530,6 +628,8 @@ namespace PawnGroupArrivalOptimizer
             materialSpoolCount = 5;
             bannedMaterialMods = "RimPlas";
             limitMaterials = true;
+            materialsPerCategory = 1;
+            extraMaterials = 0;
             guaranteeKindApparel = true;
             PgaoGearLab.ApplySuppression(false);
             PGAOMod.MarkSlowKindProfilesDirty();
@@ -537,10 +637,18 @@ namespace PawnGroupArrivalOptimizer
 
         public void DoWindowContents(Rect inRect)
         {
+            // Enter inside a text box used to close the whole settings window. This window should not close on Enter.
+            try
+            {
+                foreach (Window w in Find.WindowStack.Windows)
+                    if (w is Dialog_ModSettings) w.closeOnAccept = false;
+            }
+            catch (Exception) { }
+
             PawnPoolComponent pool = Current.ProgramState == ProgramState.Playing ? PawnPoolComponent.Instance : null;
             int slowKindCount = pool != null ? pool.SlowPawnKindCount : 0;
             int gearRows = gearLabResults != null ? Mathf.Min(gearLabResults.Count, 80) : 0;
-            Rect view = new Rect(0f, 0f, inRect.width - 24f, 1300f + slowKindCount * 34f + 560f + 900f + gearRows * 34f + ItemizedViewHeight() + 1000f);
+            Rect view = new Rect(0f, 0f, inRect.width - 24f, 1300f + slowKindCount * 34f + 560f + 900f + gearRows * 34f + ItemizedViewHeight() + 1500f);
             Widgets.BeginScrollView(inRect, ref scroll, view);
             Listing_Standard l = new Listing_Standard();
             l.Begin(view);
@@ -673,18 +781,20 @@ namespace PawnGroupArrivalOptimizer
                 + "Never applies to your colonists, refugees, wanderers or quest pawns. The set always includes every material category (a faction will not end up without any fabric).\n\n"
                 + "OFF: vanilla material variety.");
 
-            l.CheckboxLabeled("Always dress pawns in the clothing their kind requires", ref guaranteeKindApparel,
-                "Limiting materials can occasionally leave a pawn without clothing its pawn kind specifically requires (the 'apparelRequired' list in the pawn kind's XML), "
-                + "or without any clothes at all.\n\n"
-                + "ON: the mod keeps every material option for required items, and if a pawn still comes out missing a required item (or naked despite having a clothing budget), "
-                + "its clothing is generated again from the full, unrestricted list.\n"
+l.CheckboxLabeled("Put missing required clothing on pawns", ref guaranteeKindApparel,
+                "A pawn kind's XML can REQUIRE specific clothing (its 'apparelRequired' list). With limited materials a required item can occasionally be missing.\n\n"
+                + "ON: if a pawn comes out without a required item, that item is simply put on it afterwards (about a millisecond, no second generation pass).\n"
                 + "OFF: pawns keep whatever the limited list produced.\n\nRecommended: ON.");
 
-            materialSpoolCount = SliderI(l, "Faction material spool size",
-                "How many random materials are selected once for each faction and then reused for its subsequent groups.\n\n"
-                + "Lower is faster but less varied; higher is slower but more varied.\n"
-                + "Default 5. Range 2-20.",
-                materialSpoolCount, 2, 20);
+            materialsPerCategory = SliderI(l, "Materials kept per material type",
+                "Materials come in types (cloth, leather, metal, wood, ...). The limiter keeps this many randomly chosen materials of EACH type for every faction, "
+                + "so every kind of clothing can always be made and nothing is lost.\n\n"
+                + "1 = fastest. 2-4 = more variety, a bigger search, slower.\n\nThe choice is fixed per world and faction.",
+                materialsPerCategory, 1, 4);
+
+            extraMaterials = SliderI(l, "Extra random materials per faction (on top)",
+                "Optional additional random materials for every faction, beyond one per type. 0 keeps the search as small as possible.",
+                extraMaterials, 0, 20);
 
             l.Label("Banned material mods (comma-separated, e.g. 'RimPlas, HeavyMod')");
             bannedMaterialMods = l.TextEntry(bannedMaterialMods);

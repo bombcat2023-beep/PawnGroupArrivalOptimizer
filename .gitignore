@@ -1,4 +1,8 @@
-bin/
+bin/*
+!bin/Debug/
+bin/Debug/*
+!bin/Debug/1.6/
+!bin/Debug/1.7/
 obj/
 .vs/
 *.user
@@ -9,3 +13,5 @@ PGAO_log.txt
 PGAO_slow_pawns.log
 
 *.dll
+!bin/Debug/1.6/PawnGroupArrivalOptimizerWithGearLabBeta.dll
+!bin/Debug/1.7/PawnGroupArrivalOptimizerWithGearLabBeta.dll

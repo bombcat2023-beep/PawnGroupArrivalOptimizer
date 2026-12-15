@@ -61,15 +61,16 @@
     </Reference>
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="PgaoKindTuner.cs" />
+    <Compile Include="PgaoSaveTimer.cs" />
     <Compile Include="PgaoSettings.cs" />
     <Compile Include="PgaoMod.cs" />
     <Compile Include="PgaoGearLab.cs" />
     <Compile Include="PgaoDiagnostics.cs" />
     <Compile Include="PgaoPatching.cs" />
     <Compile Include="PgaoPool.cs" />
-    <Compile Include="PgaoTf141Limit.cs" />
+    <Compile Include="PgaoMaterialLimits.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>
-

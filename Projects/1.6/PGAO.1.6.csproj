@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>PawnGroupArrivalOptimizerWithGearLabBeta</AssemblyName>
+    <LangVersion>12.0</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>..\..\bin\$(Configuration)\1.6\</OutputPath>
+    <GameDirectory Condition="'$(GameDirectory)' == ''">K:\RimWorld\RimWorldWin64_Data\Managed</GameDirectory>
+    <HarmonyAssembly Condition="'$(HarmonyAssembly)' == ''">K:\RimWorld\Mods\2009463077\1.6\Assemblies\0Harmony.dll</HarmonyAssembly>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Source\*.cs" Link="Source\%(Filename)%(Extension)" />
+    <Reference Include="Assembly-CSharp" HintPath="$(GameDirectory)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(GameDirectory)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.IMGUIModule" HintPath="$(GameDirectory)\UnityEngine.IMGUIModule.dll" Private="false" />
+    <Reference Include="UnityEngine.TextRenderingModule" HintPath="$(GameDirectory)\UnityEngine.TextRenderingModule.dll" Private="false" />
+    <Reference Include="netstandard" HintPath="$(GameDirectory)\netstandard.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(HarmonyAssembly)" Private="false" />
+  </ItemGroup>
+</Project>

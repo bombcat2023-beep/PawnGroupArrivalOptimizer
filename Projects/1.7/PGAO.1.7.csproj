@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>PawnGroupArrivalOptimizerWithGearLabBeta</AssemblyName>
+    <LangVersion>12.0</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>..\..\bin\$(Configuration)\1.7\</OutputPath>
+    <GameDirectory Condition="'$(GameDirectory)' == ''">G:\Jellibugs steam\steamapps\common\RimWorld</GameDirectory>
+    <HarmonyAssembly Condition="'$(HarmonyAssembly)' == ''">K:\RimWorld\Mods\2009463077\1.7\Assemblies\0Harmony.dll</HarmonyAssembly>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Source\*.cs" Link="Source\%(Filename)%(Extension)" />
+    <Reference Include="$(GameDirectory)\System*.dll" Exclude="$(GameDirectory)\System.IO.Compression.Native.dll" Private="false" />
+    <Reference Include="$(GameDirectory)\mscorlib.dll" Private="false" />
+    <Reference Include="$(GameDirectory)\netstandard.dll" Private="false" />
+    <Reference Include="$(GameDirectory)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(GameDirectory)\UnityStubs.dll" Private="false" />
+    <Reference Include="$(GameDirectory)\Waylith.UnityCompat.dll" Private="false" />
+    <Reference Include="$(HarmonyAssembly)" Private="false" />
+  </ItemGroup>
+</Project>

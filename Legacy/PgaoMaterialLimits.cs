@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
@@ -8,22 +8,21 @@ using Verse;
 namespace PawnGroupArrivalOptimizer
 {
     // =================================================================================
-    //  Material limiter: while vanilla picks starting apparel for a NON-PLAYER humanlike pawn, the candidate list
-    //  is temporarily swapped for a copy that only contains the faction's "material spool".
+    //  Material limiter (0.8.5)
     //
-    //  0.8.3 fixes:
-    //   * restore happens in a Harmony FINALIZER (a postfix is skipped when vanilla throws, which left the filtered list
-    //     installed for the rest of the session and made the Gear Lab snapshot the filtered list as "everything"),
-    //   * only non-player factions are limited (colonists, refugees, wanderers, quest pawns were being limited before),
-    //   * the spool covers every stuff CATEGORY (a random pick of 5 could contain no fabric at all, i.e. no shirts),
-    //   * the spool is deterministic per world + faction (it used Environment.TickCount, so it changed every launch),
-    //   * the filtered list is cached per faction instead of being rebuilt (~25k structs) for every pawn,
-    //   * there is a settings switch (limitMaterials).
-    //  0.8.4: clothing is never LOST to the material limit:
-    //   * any apparel item that would lose EVERY candidate pair keeps a few of its pairs (so no clothing layer/type disappears),
-    //   * apparel REQUIRED by the faction's pawn kinds (pawnkinddef apparelRequired) keeps ALL of its pairs,
-    //   * after the apparel step, a pawn missing a required item (or wearing nothing although its kind has a clothing budget) is dressed
-    //     again with vanilla's full candidate list (guaranteeKindApparel setting).
+    //  While vanilla picks starting apparel for a NON-PLAYER humanlike pawn, its candidate list is temporarily swapped for a
+    //  copy that only contains a small per-faction set of materials ("spool"):
+    //
+    //    * ONE random material per material TYPE (cloth, leather, metal, wood, ... whatever categories exist in your game),
+    //      chosen deterministically per world + faction. An apparel item can use every material of the categories it lists,
+    //      so with one material per type EVERY apparel item keeps at least one candidate: nothing is ever lost, and no
+    //      protected lists, fallbacks or second generation passes are needed (those made 0.8.4 slower).
+    //    * optionally some extra random materials for variety (default 0).
+    //
+    //  If a pawn kind's pawnkinddef REQUIRES an apparel item (apparelRequired) and the pawn still comes out without it,
+    //  the item is simply put on the pawn afterwards (about a millisecond) instead of generating the pawn's clothes again.
+    //
+    //  The real list is restored in a Harmony FINALIZER, so it comes back even if vanilla throws.
     // =================================================================================
     internal static class PgaoGroupMaterialLimit
     {
@@ -37,24 +36,25 @@ namespace PawnGroupArrivalOptimizer
             public List<ThingStuffPair> source;
             public int sourceCount;
             public int sourceVersion = -1;
-            public readonly HashSet<ThingDef> protectedDefs = new HashSet<ThingDef>();   // required by this faction's pawn kinds: keep every pair
-            public readonly HashSet<PawnKindDef> seenKinds = new HashSet<PawnKindDef>();
         }
 
-        private const int FallbackPairsPerDef = 3;      // pairs kept for an apparel item that would otherwise have none
+        private const int FallbackPairsPerDef = 3;      // safety net: pairs kept for an apparel item that would otherwise have none
 
-        // Scope state for the CURRENT apparel call (restored by the finalizer).
         [ThreadStatic] private static List<ThingStuffPair> originalPairs;
         [ThreadStatic] private static bool swapped;
         [ThreadStatic] private static int callDepth;
         [ThreadStatic] private static int swapDepth;
-        [ThreadStatic] private static bool bypass;        // true while we re-dress a pawn with the full list
-        private static int redressCount;
 
         private static readonly Dictionary<string, Spool> spools = new Dictionary<string, Spool>();
         private static readonly HashSet<string> loggedOnce = new HashSet<string>();
         private static List<ThingDef> allStuffs;
         private static int allStuffsVersion = -1;
+        private static int repairCount;
+
+        // What the limiter did for the most recent apparel call (written into the slow-pawn log lines).
+        internal static string LastInfo = "off";
+        internal static int RepairCount { get { return repairCount; } }
+        internal static int SpoolCount { get { return spools.Count; } }
 
         // ---------------------------------------------------------------------------
         //  Who is limited
@@ -68,7 +68,7 @@ namespace PawnGroupArrivalOptimizer
                 if (request.Context != PawnGenerationContext.NonPlayer) return false;
                 Faction faction = request.Faction ?? (pawn != null ? pawn.Faction : null);
                 if (faction == null || faction.IsPlayer) return false;
-                if (pawn == null || pawn.RaceProps == null || !pawn.RaceProps.Humanlike) return false;   // only pawns that wear clothes
+                if (pawn == null || pawn.RaceProps == null || !pawn.RaceProps.Humanlike) return false;
 
                 if (faction.def != null)
                 {
@@ -139,80 +139,77 @@ namespace PawnGroupArrivalOptimizer
             }
         }
 
-        private static HashSet<ThingDef> BuildSpool(string factionName, int count, string[] bannedTerms)
+        private static HashSet<ThingDef> BuildSpool(string factionName, int perCategory, int extra, string[] bannedTerms)
         {
-            List<ThingDef> candidates = new List<ThingDef>();
-            for (int i = 0; i < allStuffs.Count; i++)
-                if (!IsBanned(allStuffs[i], bannedTerms)) candidates.Add(allStuffs[i]);
-            if (candidates.Count == 0) candidates = new List<ThingDef>(allStuffs);
-
-            // deterministic Fisher-Yates shuffle (same world + faction => same spool every launch)
+            // deterministic shuffle of every material (same world + faction => same spool every launch)
+            List<ThingDef> shuffled = new List<ThingDef>(allStuffs);
             Random rng = new Random(StableSeed(factionName));
-            for (int i = candidates.Count - 1; i > 0; i--)
+            for (int i = shuffled.Count - 1; i > 0; i--)
             {
                 int j = rng.Next(i + 1);
-                ThingDef tmp = candidates[i]; candidates[i] = candidates[j]; candidates[j] = tmp;
+                ThingDef tmp = shuffled[i]; shuffled[i] = shuffled[j]; shuffled[j] = tmp;
+            }
+
+            // material type (stuff category) -> materials of that type, in shuffled order
+            Dictionary<Def, List<ThingDef>> byCategory = new Dictionary<Def, List<ThingDef>>();
+            List<Def> categories = new List<Def>();
+            for (int i = 0; i < shuffled.Count; i++)
+            {
+                ThingDef st = shuffled[i];
+                if (st.stuffProps == null || st.stuffProps.categories == null) continue;
+                foreach (Def c in st.stuffProps.categories)
+                {
+                    List<ThingDef> list;
+                    if (!byCategory.TryGetValue(c, out list)) { list = new List<ThingDef>(); byCategory[c] = list; categories.Add(c); }
+                    list.Add(st);
+                }
             }
 
             HashSet<ThingDef> chosen = new HashSet<ThingDef>();
-            HashSet<Def> covered = new HashSet<Def>();
-            // pass 1: make sure every stuff category (fabric, leather, metal, ...) is represented before filling up
-            for (int i = 0; i < candidates.Count && chosen.Count < count; i++)
+            Dictionary<Def, int> covered = new Dictionary<Def, int>();
+            for (int round = 0; round < perCategory; round++)
             {
-                ThingDef st = candidates[i];
-                if (st.stuffProps == null || st.stuffProps.categories == null) continue;
-                bool adds = false;
-                foreach (Def c in st.stuffProps.categories) if (!covered.Contains(c)) { adds = true; break; }
-                if (!adds) continue;
-                chosen.Add(st);
-                foreach (Def c in st.stuffProps.categories) covered.Add(c);
+                foreach (Def c in categories)
+                {
+                    int have;
+                    covered.TryGetValue(c, out have);
+                    if (have > round) continue;                       // a multi-type material already counted for this type
+
+                    List<ThingDef> list = byCategory[c];
+                    ThingDef pick = null;
+                    for (int i = 0; i < list.Count && pick == null; i++)       // prefer materials from mods that are not banned
+                        if (!chosen.Contains(list[i]) && !IsBanned(list[i], bannedTerms)) pick = list[i];
+                    for (int i = 0; i < list.Count && pick == null; i++)       // only banned ones left: still cover the type
+                        if (!chosen.Contains(list[i])) pick = list[i];
+                    if (pick == null) continue;
+
+                    chosen.Add(pick);
+                    foreach (Def pc in pick.stuffProps.categories)
+                    {
+                        int n;
+                        covered.TryGetValue(pc, out n);
+                        covered[pc] = n + 1;
+                    }
+                }
             }
-            // pass 2: fill the remaining slots in shuffled order
-            for (int i = 0; i < candidates.Count && chosen.Count < count; i++) chosen.Add(candidates[i]);
+
+            // optional extra variety on top of the one-per-type base
+            int added = 0;
+            for (int i = 0; i < shuffled.Count && added < extra; i++)
+            {
+                if (IsBanned(shuffled[i], bannedTerms)) continue;
+                if (chosen.Add(shuffled[i])) added++;
+            }
             return chosen;
-        }
-
-        // Apparel a pawn kind REQUIRES (pawnkinddef apparelRequired) must stay available with every material vanilla could use for it.
-        private static void AddKindRequirements(Spool spool, PawnKindDef kind)
-        {
-            if (kind == null || !spool.seenKinds.Add(kind)) return;
-            if (kind.apparelRequired == null) return;
-            bool added = false;
-            foreach (ThingDef d in kind.apparelRequired)
-            {
-                if (d != null && spool.protectedDefs.Add(d)) added = true;
-            }
-            if (added) spool.filtered = null;        // rebuild the cached list with the new protected items
-        }
-
-        private static void AddOptionKinds(Spool spool, List<PawnGenOption> options)
-        {
-            if (options == null) return;
-            for (int i = 0; i < options.Count; i++)
-            {
-                if (options[i] != null) AddKindRequirements(spool, options[i].kind);
-            }
-        }
-
-        private static void AddFactionKinds(Spool spool, FactionDef def)
-        {
-            if (def == null || def.pawnGroupMakers == null) return;
-            foreach (PawnGroupMaker gm in def.pawnGroupMakers)
-            {
-                if (gm == null) continue;
-                AddOptionKinds(spool, gm.options);
-                AddOptionKinds(spool, gm.traders);
-                AddOptionKinds(spool, gm.carriers);
-                AddOptionKinds(spool, gm.guards);
-            }
         }
 
         private static Spool GetSpool(PawnGenerationRequest request)
         {
             PGAOSettings s = PGAOMod.Settings;
-            int count = Math.Max(2, Math.Min(20, s.materialSpoolCount));
+            int perCategory = Math.Max(1, Math.Min(4, s.materialsPerCategory));
+            int extra = Math.Max(0, Math.Min(20, s.extraMaterials));
             string banned = s.bannedMaterialMods ?? string.Empty;
-            string stamp = count + "|" + banned;
+            string stamp = perCategory + "|" + extra + "|" + banned;
             string name = request.Faction != null && request.Faction.def != null ? request.Faction.def.defName : "?";
 
             Spool spool;
@@ -220,22 +217,16 @@ namespace PawnGroupArrivalOptimizer
 
             spool = new Spool();
             spool.settingsStamp = stamp;
-            spool.allowed = BuildSpool(name, count, SplitTerms(banned));
-            AddFactionKinds(spool, request.Faction != null ? request.Faction.def : null);
+            spool.allowed = BuildSpool(name, perCategory, extra, SplitTerms(banned));
             spools[name] = spool;
 
             if (s.logging)
             {
                 string list = "";
                 foreach (ThingDef d in spool.allowed) list += (list.Length > 0 ? ", " : "") + d.defName;
-                PgaoLog.Info("Faction material spool for " + name + ": " + list);
+                PgaoLog.Info("Faction material spool for " + name + " (" + spool.allowed.Count + " materials): " + list);
             }
             return spool;
-        }
-
-        private static bool PairAllowed(Spool spool, ThingStuffPair p)
-        {
-            return p.stuff == null || spool.allowed.Contains(p.stuff) || (p.thing != null && spool.protectedDefs.Contains(p.thing));
         }
 
         private static List<ThingStuffPair> FilteredFor(Spool spool, List<ThingStuffPair> current)
@@ -246,23 +237,23 @@ namespace PawnGroupArrivalOptimizer
                 return spool.filtered;
             }
 
-            // pass 1: pairs whose material is in the spool, plus every pair of apparel the faction's kinds require
             List<ThingStuffPair> f = new List<ThingStuffPair>(current.Count / 2 + 16);
             HashSet<ThingDef> hasPair = new HashSet<ThingDef>();
             for (int i = 0; i < current.Count; i++)
             {
                 ThingStuffPair p = current[i];
-                if (!PairAllowed(spool, p)) continue;
+                if (p.stuff != null && !spool.allowed.Contains(p.stuff)) continue;
                 f.Add(p);
                 if (p.thing != null) hasPair.Add(p.thing);
             }
 
-            // pass 2: an apparel item that lost EVERY pair keeps a few, so no clothing type or layer disappears from the game
+            // safety net (rarely needed with one material per type): an item that lost every pair keeps a few
             Dictionary<ThingDef, int> added = new Dictionary<ThingDef, int>();
             for (int i = 0; i < current.Count; i++)
             {
                 ThingStuffPair p = current[i];
-                if (p.thing == null || hasPair.Contains(p.thing) || PairAllowed(spool, p)) continue;
+                if (p.thing == null || hasPair.Contains(p.thing)) continue;
+                if (p.stuff == null || spool.allowed.Contains(p.stuff)) continue;
                 int n;
                 added.TryGetValue(p.thing, out n);
                 if (n >= FallbackPairsPerDef) continue;
@@ -283,9 +274,10 @@ namespace PawnGroupArrivalOptimizer
         public static void Prefix(Pawn __0, PawnGenerationRequest __1)
         {
             callDepth++;
+            LastInfo = "off";
             try
             {
-                if (bypass || swapped || PairsField == null) return;
+                if (swapped || PairsField == null) return;
                 if (!ShouldLimit(__0, __1)) return;
 
                 List<ThingStuffPair> current = PairsField.GetValue(null) as List<ThingStuffPair>;
@@ -294,7 +286,6 @@ namespace PawnGroupArrivalOptimizer
                 EnsureStuffs(current);
                 Spool spool = GetSpool(__1);
                 if (spool.allowed == null || spool.allowed.Count == 0) return;
-                AddKindRequirements(spool, __1.KindDef ?? __0.kindDef);
 
                 List<ThingStuffPair> filtered = FilteredFor(spool, current);
                 if (filtered.Count == 0)
@@ -307,6 +298,7 @@ namespace PawnGroupArrivalOptimizer
                 PairsField.SetValue(null, filtered);
                 swapped = true;
                 swapDepth = callDepth;
+                LastInfo = spool.allowed.Count + " materials, " + filtered.Count + "/" + current.Count + " candidates";
 
                 PGAOSettings s = PGAOMod.Settings;
                 if (s != null && s.logging && __1.KindDef != null && loggedOnce.Add(__1.KindDef.defName))
@@ -320,7 +312,6 @@ namespace PawnGroupArrivalOptimizer
         }
 
         // Finalizer: runs even when vanilla (or another mod's patch) throws, so the real list is ALWAYS put back.
-        // Afterwards, if the limit cost a pawn clothing its kind requires, the apparel step is redone with the full list.
         public static void Finalizer(Pawn __0, PawnGenerationRequest __1, Exception __exception)
         {
             bool outerSwap = swapped && callDepth <= swapDepth;
@@ -328,44 +319,8 @@ namespace PawnGroupArrivalOptimizer
             if (callDepth > 0) callDepth--;
             if (!outerSwap || __exception != null) return;
 
-            try { EnsureDressed(__0, __1); }
-            catch (Exception e) { PgaoLog.Warn("Material-limit dress check failed: " + e.Message); }
-        }
-
-        private static bool IsWorn(Pawn pawn, ThingDef def)
-        {
-            List<Apparel> worn = pawn.apparel.WornApparel;
-            for (int i = 0; i < worn.Count; i++) if (worn[i].def == def) return true;
-            return false;
-        }
-
-        private static void EnsureDressed(Pawn pawn, PawnGenerationRequest request)
-        {
-            PGAOSettings s = PGAOMod.Settings;
-            if (s == null || !s.guaranteeKindApparel) return;
-            if (pawn == null || pawn.apparel == null) return;
-            PawnKindDef kind = request.KindDef ?? pawn.kindDef;
-            if (kind == null) return;
-
-            string reason = null;
-            if (kind.apparelRequired != null)
-            {
-                for (int i = 0; i < kind.apparelRequired.Count; i++)
-                {
-                    ThingDef req = kind.apparelRequired[i];
-                    if (req != null && !IsWorn(pawn, req)) { reason = "missing required " + req.defName; break; }
-                }
-            }
-            if (reason == null && pawn.apparel.WornApparelCount == 0 && kind.apparelMoney.max >= 50f) reason = "wearing nothing";
-            if (reason == null) return;
-
-            bypass = true;      // the next apparel call sees vanilla's full candidate list
-            try { PawnApparelGenerator.GenerateStartingApparelFor(pawn, request); }
-            finally { bypass = false; }
-
-            redressCount++;
-            if (s.logging && (redressCount <= 20 || redressCount % 50 == 0))
-                PgaoLog.Info("Re-dressed " + kind.defName + " with the full material list (" + reason + "); total re-dresses " + redressCount + ".");
+            try { RepairRequired(__0, __1); }
+            catch (Exception e) { PgaoLog.Warn("Required-apparel repair failed: " + e.Message); }
         }
 
         private static void Restore()
@@ -382,6 +337,69 @@ namespace PawnGroupArrivalOptimizer
             {
                 swapped = false;
                 originalPairs = null;
+            }
+        }
+
+        // ---------------------------------------------------------------------------
+        //  Cheap repair: put a missing REQUIRED item (pawnkinddef apparelRequired) on the pawn directly
+        // ---------------------------------------------------------------------------
+        private static bool IsWorn(Pawn pawn, ThingDef def)
+        {
+            List<Apparel> worn = pawn.apparel.WornApparel;
+            for (int i = 0; i < worn.Count; i++) if (worn[i].def == def) return true;
+            return false;
+        }
+
+        private static void RepairRequired(Pawn pawn, PawnGenerationRequest request)
+        {
+            PGAOSettings s = PGAOMod.Settings;
+            if (s == null || !s.guaranteeKindApparel) return;
+            if (pawn == null || pawn.apparel == null) return;
+            PawnKindDef kind = request.KindDef ?? pawn.kindDef;
+            if (kind == null || kind.apparelRequired == null) return;
+
+            for (int i = 0; i < kind.apparelRequired.Count; i++)
+            {
+                ThingDef req = kind.apparelRequired[i];
+                if (req == null || IsWorn(pawn, req)) continue;
+                if (!WearRequired(pawn, req)) continue;
+
+                repairCount++;
+                if (s.logging && (repairCount <= 20 || repairCount % 50 == 0))
+                    PgaoLog.Info("Put required " + req.defName + " on a " + kind.defName + " (it was missing after the material limit); total repairs " + repairCount + ".");
+            }
+        }
+
+        private static bool WearRequired(Pawn pawn, ThingDef def)
+        {
+            try
+            {
+                ThingDef stuff = null;
+                if (def.MadeFromStuff)
+                {
+                    TechLevel level = pawn.Faction != null && pawn.Faction.def != null ? pawn.Faction.def.techLevel : TechLevel.Undefined;
+                    stuff = GenStuff.RandomStuffByCommonalityFor(def, level) ?? GenStuff.DefaultStuffFor(def);
+                }
+                Apparel apparel = ThingMaker.MakeThing(def, stuff) as Apparel;
+                if (apparel == null) return false;
+
+                // replace anything that covers the same parts and layers, exactly like putting the item on
+                List<Apparel> worn = new List<Apparel>(pawn.apparel.WornApparel);
+                for (int i = 0; i < worn.Count; i++)
+                {
+                    if (!ApparelUtility.CanWearTogether(def, worn[i].def, pawn.RaceProps.body))
+                    {
+                        pawn.apparel.Remove(worn[i]);
+                        worn[i].Destroy();
+                    }
+                }
+                pawn.apparel.Wear(apparel, false);
+                return true;
+            }
+            catch (Exception e)
+            {
+                PgaoLog.Warn("Could not put required " + def.defName + " on the pawn: " + e.Message);
+                return false;
             }
         }
     }

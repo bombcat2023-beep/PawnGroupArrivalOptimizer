@@ -720,6 +720,7 @@ namespace PawnGroupArrivalOptimizer
                 variantIndex = 0;
                 variantMs = new double[VariantNames.Length];
                 variantSpread = new double[VariantNames.Length];
+                variantMatches = new int[VariantNames.Length];
                 phase = 7;
                 return;
             }
@@ -840,8 +841,32 @@ namespace PawnGroupArrivalOptimizer
         private static readonly string[] VariantNames =
         {
             "normal (1st measurement)", "gear budget x0.5", "gear budget x0.25", "gear budget x0.1",
-            "no required apparel", "no headgear", "normal (2nd measurement)"
+            "no required apparel", "no headgear", "apparelTags replaced by the broad tag", "broad tag added to apparelTags",
+            "faction material filter removed", "normal (2nd measurement)"
         };
+        private static int[] variantMatches;
+
+        private static string BroadTag()
+        {
+            string t = PGAOMod.Settings != null ? PGAOMod.Settings.kindLabBroadTag : null;
+            return string.IsNullOrEmpty(t) ? "IndustrialMilitaryAdvanced" : t.Trim();
+        }
+
+        private static int CountMatchesForTags(List<string> tags)
+        {
+            int n = 0;
+            for (int i = 0; i < distinctItems.Count; i++)
+            {
+                ThingDef d = distinctItems[i];
+                if (d.apparel == null) continue;
+                if (tags == null) { n++; continue; }
+                bool match = false;
+                if (d.apparel.tags != null)
+                    for (int t = 0; t < tags.Count && !match; t++) match = d.apparel.tags.Contains(tags[t]);
+                if (match) n++;
+            }
+            return n;
+        }
         private static int variantIndex;
         private static double[] variantMs;
         private static double[] variantSpread;
@@ -865,6 +890,9 @@ namespace PawnGroupArrivalOptimizer
             FloatRange origMoney = curKind.apparelMoney;
             List<ThingDef> origRequired = curKind.apparelRequired;
             float origHeadgear = curKind.apparelAllowHeadgearChance;
+            List<string> origTags = curKind.apparelTags;
+            FactionDef facDef = template.Faction != null ? template.Faction.def : null;
+            ThingFilter origFilter = facDef != null ? facDef.apparelStuffFilter : null;
             try
             {
                 switch (v)
@@ -874,7 +902,17 @@ namespace PawnGroupArrivalOptimizer
                     case 3: curKind.apparelMoney = ScaleMoney(origMoney, 0.1f); break;
                     case 4: curKind.apparelRequired = null; break;
                     case 5: curKind.apparelAllowHeadgearChance = 0f; break;
+                    case 6: curKind.apparelTags = new List<string> { BroadTag() }; break;
+                    case 7:
+                        {
+                            List<string> plus = origTags != null ? new List<string>(origTags) : new List<string>();
+                            if (!plus.Contains(BroadTag())) plus.Add(BroadTag());
+                            curKind.apparelTags = plus;
+                            break;
+                        }
+                    case 8: if (facDef != null) facDef.apparelStuffFilter = null; break;
                 }
+                variantMatches[v] = CountMatchesForTags(curKind.apparelTags);
                 variantMs[v] = Measure(KindLabRuns);
                 variantSpread[v] = lastSpreadMs;
             }
@@ -883,6 +921,8 @@ namespace PawnGroupArrivalOptimizer
                 curKind.apparelMoney = origMoney;            // always restore the real settings
                 curKind.apparelRequired = origRequired;
                 curKind.apparelAllowHeadgearChance = origHeadgear;
+                curKind.apparelTags = origTags;
+                if (facDef != null) facDef.apparelStuffFilter = origFilter;
             }
         }
 
@@ -894,49 +934,72 @@ namespace PawnGroupArrivalOptimizer
 
         private static void ReportKindLab()
         {
-            double b1 = variantMs[0], b2 = variantMs[6];
+            const int Base1 = 0, Money50 = 1, Money25 = 2, Money10 = 3, NoReq = 4, NoHead = 5, TagsOnly = 6, TagsPlus = 7, NoFilter = 8, Base2 = 9;
+            double b1 = variantMs[Base1], b2 = variantMs[Base2];
             double baseMs = (b1 + b2) / 2.0;
             double noise = Math.Abs(b1 - b2);
-            string line = curKind.defName + " (budget " + curKind.apparelMoney.min + "~" + curKind.apparelMoney.max + "): normal " + b1.ToString("F0") + " / " + b2.ToString("F0")
-                + " ms (run-to-run difference " + noise.ToString("F0") + " ms);  budget x0.5 -> " + variantMs[1].ToString("F0") + " ms (" + Pct(variantMs[1], baseMs)
-                + ");  x0.25 -> " + variantMs[2].ToString("F0") + " ms (" + Pct(variantMs[2], baseMs)
-                + ");  x0.1 -> " + variantMs[3].ToString("F0") + " ms (" + Pct(variantMs[3], baseMs)
-                + ");  no required apparel -> " + variantMs[4].ToString("F0") + " ms (" + Pct(variantMs[4], baseMs)
-                + ");  no headgear -> " + variantMs[5].ToString("F0") + " ms (" + Pct(variantMs[5], baseMs) + ")";
+            string broad = BroadTag();
+            string line = curKind.defName + " (budget " + curKind.apparelMoney.min.ToString("F0") + "~" + curKind.apparelMoney.max.ToString("F0")
+                + ", " + variantMatches[Base1] + " items match its tags): normal " + b1.ToString("F0") + " / " + b2.ToString("F0")
+                + " ms (run-to-run difference " + noise.ToString("F0") + " ms);  budget x0.5 -> " + variantMs[Money50].ToString("F0") + " ms (" + Pct(variantMs[Money50], baseMs)
+                + ");  x0.25 -> " + variantMs[Money25].ToString("F0") + " ms (" + Pct(variantMs[Money25], baseMs)
+                + ");  x0.1 -> " + variantMs[Money10].ToString("F0") + " ms (" + Pct(variantMs[Money10], baseMs)
+                + ");  no required apparel -> " + variantMs[NoReq].ToString("F0") + " ms (" + Pct(variantMs[NoReq], baseMs)
+                + ");  no headgear -> " + variantMs[NoHead].ToString("F0") + " ms (" + Pct(variantMs[NoHead], baseMs)
+                + ");  tags -> only '" + broad + "' (" + variantMatches[TagsOnly] + " items) -> " + variantMs[TagsOnly].ToString("F0") + " ms (" + Pct(variantMs[TagsOnly], baseMs)
+                + ");  tags + '" + broad + "' (" + variantMatches[TagsPlus] + " items) -> " + variantMs[TagsPlus].ToString("F0") + " ms (" + Pct(variantMs[TagsPlus], baseMs)
+                + ");  faction material filter removed -> " + variantMs[NoFilter].ToString("F0") + " ms (" + Pct(variantMs[NoFilter], baseMs) + ")";
             kindLabLines.Add(line);
+            PgaoLog.Info("KIND LAB " + line);
 
             // an effect only counts if it is clearly bigger than the run-to-run noise
             double needed = Math.Max(0.30 * baseMs, 2.5 * noise);
-            string verdict;
-            double best = Math.Min(variantMs[1], Math.Min(variantMs[2], variantMs[3]));
-            if (baseMs - best >= needed)
+            int drivers = 0;
+            string k = curKind.defName;
+
+            double bestMoney = Math.Min(variantMs[Money50], Math.Min(variantMs[Money25], variantMs[Money10]));
+            if (baseMs - bestMoney >= needed)
             {
-                float factor = variantMs[1] <= baseMs - needed ? 0.5f : (variantMs[2] <= baseMs - needed ? 0.25f : 0.1f);
-                // smallest reduction that already achieves a clear effect is the gentlest fix
-                if (variantMs[1] <= baseMs - needed) factor = 0.5f;
-                else if (variantMs[2] <= baseMs - needed) factor = 0.25f;
-                else factor = 0.1f;
-                int newMin = Math.Max(0, (int)(curKind.apparelMoney.min * factor));
-                int newMax = Math.Max(newMin, (int)(curKind.apparelMoney.max * factor));
-                verdict = "VERDICT: the kind's gear BUDGET drives the cost. Scaling it by " + factor.ToString("0.##") + " cut the time clearly. Suggested XML patch (affects what gear these pawns get):  "
-                    + "<Operation Class=\"PatchOperationReplace\"><xpath>Defs/PawnKindDef[defName=\"" + curKind.defName + "\"]/apparelMoney</xpath><value><apparelMoney><min>"
-                    + newMin + "</min><max>" + newMax + "</max></apparelMoney></value></Operation>";
+                float factor = variantMs[Money50] <= baseMs - needed ? 0.5f : (variantMs[Money25] <= baseMs - needed ? 0.25f : 0.1f);
+                AddVerdict("the kind's clothing BUDGET drives the cost; shrinking it to x" + factor.ToString("0.##") + " cut the time clearly (these pawns would get cheaper gear). See SUGGESTED TUNING.");
+                PgaoKindTuner.Suggest(k, null, true, factor);
+                drivers++;
             }
-            else if (baseMs - variantMs[4] >= needed)
+            if (baseMs - variantMs[NoReq] >= needed)
             {
-                verdict = "VERDICT: the kind's REQUIRED apparel list drives the cost (removing it cut the time clearly).";
+                AddVerdict("the kind's REQUIRED apparel list drives the cost (removing it cut the time clearly).");
+                drivers++;
             }
-            else if (baseMs - variantMs[5] >= needed)
+            if (baseMs - variantMs[NoHead] >= needed)
             {
-                verdict = "VERDICT: headgear selection drives the cost.";
+                AddVerdict("headgear selection drives the cost (no headgear cut the time clearly). See SUGGESTED TUNING.");
+                PgaoKindTuner.Suggest(k, null, true, 1f, 0f);
+                drivers++;
             }
-            else
+            if (baseMs - Math.Min(variantMs[TagsOnly], variantMs[TagsPlus]) >= needed)
             {
-                verdict = "VERDICT: none of these three settings changed the time by more than the run-to-run noise (" + noise.ToString("F0")
-                    + " ms). The cost comes from somewhere else in the selection (see the kind table for other correlations).";
+                bool plusBetter = variantMs[TagsPlus] <= variantMs[TagsOnly];
+                AddVerdict("the kind's clothing TAGS drive the cost (too few items qualify for its budget). "
+                    + (plusBetter ? "Also accepting '" + broad + "'" : "Accepting only '" + broad + "'") + " cut the time clearly (these pawns may wear more generic gear). See SUGGESTED TUNING.");
+                PgaoKindTuner.Suggest(k, broad, plusBetter, 1f);
+                drivers++;
             }
+            if (baseMs - variantMs[NoFilter] >= needed)
+            {
+                AddVerdict("the faction's apparelStuffFilter drives the cost (removing it cut the time clearly).");
+                drivers++;
+            }
+            if (drivers == 0)
+            {
+                AddVerdict("none of the tested settings changed the time by more than the run-to-run noise (" + noise.ToString("F0")
+                    + " ms). The cost comes from somewhere else in the selection (see the kind table for other correlations).");
+            }
+        }
+
+        private static void AddVerdict(string text)
+        {
+            string verdict = "VERDICT: " + text;
             kindLabLines.Add(verdict);
-            PgaoLog.Info("KIND LAB " + line);
             PgaoLog.Info("KIND LAB " + verdict);
         }
 

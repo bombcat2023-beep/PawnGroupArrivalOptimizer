@@ -20,7 +20,7 @@ namespace PawnGroupArrivalOptimizer
     // =================================================================================
     public class PGAOMod : Mod
     {
-        public const string ModVersion = "0.8.4";
+        public const string ModVersion = "0.8.6";
         public static PGAOSettings Settings;
         private static PGAOMod instance;
         private static bool slowKindProfilesDirty;
@@ -69,6 +69,7 @@ namespace PawnGroupArrivalOptimizer
         {
             PgaoPatcher.Apply();
             PgaoGearLab.Initialize();
+            PgaoKindTuner.Apply();
         }
     }
 }

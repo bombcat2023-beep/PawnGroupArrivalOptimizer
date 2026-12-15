@@ -422,6 +422,7 @@ namespace PawnGroupArrivalOptimizer
                     + " weaponStage=" + trace.weaponMs.ToString("F1") + "ms"
                     + " inventoryStage=" + trace.inventoryMs.ToString("F1") + "ms"
                     + " gcDuring=" + gcDuring
+                    + " materialLimit=[" + PgaoGroupMaterialLimit.LastInfo + "]"
                     + " gearAndApparel=" + gear
                     + " thingMakeCosts=" + thingMakeCosts
                     + kindFields;

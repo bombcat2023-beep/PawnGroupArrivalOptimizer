@@ -84,6 +84,7 @@ namespace PawnGroupArrivalOptimizer
                 }
 
                 PgaoModHookProfiler.Configure(s.profileModHooks);
+                PgaoSaveTimer.Apply(harmony, s.logging);
 
                 PgaoLog.Info("Alpha " + PGAOMod.ModVersion + " ready. Rewrote " + replacedPawn + " GeneratePawn call site(s)"
                     + (doStock ? " and " + replacedStock + " trader-stock call site(s)" : "")

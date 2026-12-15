@@ -236,6 +236,7 @@ namespace PawnGroupArrivalOptimizer
         public bool worldManaged;   // vanilla put this pawn in WorldPawns (we cooperate instead of fighting it)
         public bool taken;
         public bool warmed;
+        public float createdRealtime;      // when this pawn was pre-built (stock that is never used for a long time is wasted memory)
     }
 
     internal sealed class PoolState
@@ -1122,6 +1123,8 @@ namespace PawnGroupArrivalOptimizer
             }
         }
 
+        private int lastPausedGcCount = -1;
+
         private void TrackPausedFrameHitches(PGAOSettings settings)
         {
             bool enabled = settings != null && settings.enablePool && settings.logging
@@ -1154,12 +1157,15 @@ namespace PawnGroupArrivalOptimizer
                         operationMs = groupDurationMs;
                     }
                     PgaoLog.Debug("PAUSED-FRAME hitch=" + frameMs.ToString("F1") + "ms; previous PGAO operation="
-                        + operation + " (" + operationMs.ToString("F1") + "ms).");
+                        + operation + " (" + operationMs.ToString("F1") + "ms); garbage collections during this frame="
+                    + (lastPausedGcCount >= 0 ? (GC.CollectionCount(0) - lastPausedGcCount).ToString() : "?")
+                    + "; game busy loading/saving=" + LongEventHandler.AnyEventNowOrWaiting + "; frame=" + Time.frameCount + ".");
                     nextPausedFrameLogRealtime = realtime + PausedFrameLogIntervalSeconds;
                 }
             }
 
             lastPausedFrameTimestamp = now;
+            lastPausedGcCount = GC.CollectionCount(0);
             lastPausedOperation = null;
             lastPausedOperationMs = 0;
         }
@@ -1297,6 +1303,7 @@ namespace PawnGroupArrivalOptimizer
 
             PoolEntry entry = new PoolEntry();
             entry.pawn = p;
+            entry.createdRealtime = Time.realtimeSinceStartup;
             entry.worldManaged = Find.WorldPawns.Contains(p);
             if (st.cheap || (S.suppressSlowPawnKinds && ShouldSuppressSlowKind(st.template.KindDef)))
             {
@@ -1404,6 +1411,12 @@ namespace PawnGroupArrivalOptimizer
             if (sig == lastDumpSig) return;       // no pool activity since last dump
             lastDumpSig = sig;
 
+            int stale = 0;
+            float nowReal = Time.realtimeSinceStartup;
+            foreach (PoolState staleState in states.Values)
+                foreach (PoolEntry staleEntry in staleState.entries)
+                    if (nowReal - staleEntry.createdRealtime > 1200f) stale++;      // pre-built more than 20 real minutes ago and still unused
+
             int requests = hits + misses;
             double hitRate = requests > 0 ? hits * 100.0 / requests : 0.0;
             PgaoLog.Debug("stats: hits " + hits + ", misses " + misses + ", hit rate "
@@ -1415,7 +1428,8 @@ namespace PawnGroupArrivalOptimizer
                 + ", forced-xenotype fallback hits " + forcedXenotypeFallbackHits
                 + ", estimated generation avoided " + estimatedMsAvoided.ToString("F0") + "ms"
                 + ", warm total " + warmMsTotal.ToString("F0") + "ms, fill failures " + fillFailures
-                + ", keys " + states.Count + ", pooled " + pooled + "/" + S.maxTotal
+                + ", keys " + states.Count + ", pooled " + pooled + "/" + S.maxTotal + " (" + stale + " unused for 20+ minutes)"
+                + ", material limiter: " + PgaoGroupMaterialLimit.SpoolCount + " faction spools, " + PgaoGroupMaterialLimit.RepairCount + " required-item repairs"
                 + ", " + PgaoLog.Mem() + ", bypass: " + (b.Length > 0 ? b : "none"));
 
             List<KeyValuePair<string, PawnKindRequestStats>> rankedKinds =
